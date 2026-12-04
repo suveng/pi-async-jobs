@@ -50,7 +50,11 @@ type Config = {
     /** Tool name patterns that wait on a human and must never be nagged or aborted. */
     exempt: string[];
   };
-  jobs: { notify: boolean };
+  jobs: {
+    notify: boolean;
+    /** Kill every running job when pi shuts down (quit, reload, /new, /resume, /fork). */
+    killOnExit: boolean;
+  };
 };
 
 const DEFAULT_CONFIG: Config = {
@@ -75,10 +79,32 @@ const DEFAULT_CONFIG: Config = {
       "diagnostics*",
     ],
   },
-  jobs: { notify: true },
+  jobs: { notify: true, killOnExit: true },
 };
 
 const AGENT_DIR = getAgentDir();
+
+// Survives /reload: the process keeps one pid registry and one exit hook no matter
+// how many times the extension runtime is replaced.
+const STATE: { pids: Set<number>; killOnExit: boolean; hooked: boolean } = ((globalThis as any)[
+  Symbol.for("pi-async-jobs.state")
+] ??= { pids: new Set<number>(), killOnExit: true, hooked: false });
+
+if (!STATE.hooked) {
+  STATE.hooked = true;
+  // Last-resort net: if the graceful shutdown path never finished, nothing is
+  // left running once the process goes away.
+  process.on("exit", () => {
+    if (!STATE.killOnExit) return;
+    for (const pid of STATE.pids) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  });
+}
 const CONFIG_PATH = join(AGENT_DIR, "async-jobs.json");
 const JOBS_DIR = join(AGENT_DIR, "async-jobs");
 const LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -219,14 +245,13 @@ function jobTitle(raw: string | undefined, command: string): string {
   return cutWord(title, TITLE_MAX);
 }
 
-function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  const pid = child.pid;
+function killTree(pid: number | undefined, signal: NodeJS.Signals): void {
   if (!pid) return;
   try {
     process.kill(-pid, signal); // detached child leads its own process group
   } catch {
     try {
-      child.kill(signal);
+      process.kill(pid, signal);
     } catch {
       /* already gone */
     }
@@ -304,16 +329,18 @@ interface Job {
 
 export default function piAsyncJobs(pi: ExtensionAPI) {
   let cfg = loadConfig();
+  STATE.killOnExit = cfg.jobs.killOnExit;
   ensureDir(JOBS_DIR);
   pruneLogs();
 
   const jobs = new Map<string, Job>();
   let seq = 0;
+  let shuttingDown = false;
 
   // -------- notifications --------
 
   function notify(text: string): void {
-    if (!cfg.jobs.notify) return;
+    if (!cfg.jobs.notify || shuttingDown) return;
     try {
       pi.sendMessage(
         { customType: "async-job", content: text, display: true, details: { kind: "async-job" } },
@@ -332,6 +359,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
     job.endedAt = Date.now();
     job.exitCode = exitCode;
     job.signal = signal;
+    if (job.pid) STATE.pids.delete(job.pid);
     if (job.timer) clearTimeout(job.timer);
 
     const elapsed = fmtDuration(job.endedAt - job.startedAt);
@@ -375,6 +403,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
       logPath,
     };
     jobs.set(id, job);
+    if (child.pid) STATE.pids.add(child.pid);
 
     child.on("error", (err: Error) => {
       job.error = err.message;
@@ -388,8 +417,8 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
     if (limit) {
       job.timer = setTimeout(() => {
         job.killStatus = "timeout";
-        killTree(child, "SIGTERM");
-        const hard = setTimeout(() => killTree(child, "SIGKILL"), 5000);
+        killTree(child.pid, "SIGTERM");
+        const hard = setTimeout(() => killTree(child.pid, "SIGKILL"), 5000);
         hard.unref?.();
       }, limit * 1000);
       job.timer.unref?.();
@@ -423,6 +452,35 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
       }
     }, 5000);
     hard.unref?.();
+  }
+
+  async function shutdownJobs(): Promise<void> {
+    if (!cfg.jobs.killOnExit) return;
+    const running = [...jobs.values()].filter((job) => job.status === "running" && job.pid);
+    if (running.length === 0) {
+      shuttingDown = true;
+      return;
+    }
+    shuttingDown = true;
+    for (const job of running) {
+      job.killStatus = "killed";
+      killTree(job.pid, "SIGTERM");
+    }
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && running.some((job) => job.status === "running")) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    for (const job of running) {
+      if (job.status !== "running") continue;
+      job.killStatus = "killed";
+      job.status = "killed";
+      job.endedAt = Date.now();
+      if (job.timer) clearTimeout(job.timer);
+      if (job.pid) {
+        STATE.pids.delete(job.pid);
+        killTree(job.pid, "SIGKILL");
+      }
+    }
   }
 
   function resolveJob(idOrPrefix: string): Job | undefined {
@@ -798,7 +856,14 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
 
   pi.on("session_start", () => {
     cfg = loadConfig();
+    STATE.killOnExit = cfg.jobs.killOnExit;
     ensureDir(JOBS_DIR);
     pruneLogs();
+  });
+
+  // Jobs do not outlive the session that owns them: /reload, /new, /resume and
+  // /fork replace the extension runtime, so a survivor would be unmanageable.
+  pi.on("session_shutdown", async () => {
+    await shutdownJobs();
   });
 }

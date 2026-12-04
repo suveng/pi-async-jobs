@@ -74,7 +74,16 @@ Log: ~/.pi/agent/async-jobs/j1.log — read it with job_output({ id: "j1" }).
 失败和超时会把最后 15 行输出直接贴进消息，省一轮 `job_output`。
 消息用 `followUp + triggerTurn` 投递：agent 空闲时立刻唤醒，正在跑就等这一轮结束再送。
 
-后台进程是 detached 的，**pi 退出后仍会继续跑**，日志留在 `~/.pi/agent/async-jobs/`（7 天后自动清理）。
+后台进程是 detached 的（自己的进程组，收不到终端 SIGHUP），但**不会**变成孤儿：
+pi 关闭（`/quit`、`Ctrl+D`、`Ctrl+C`×2、关闭终端、`SIGTERM`）或切换会话
+（`/reload`、`/new`、`/resume`、`/fork`）时，所有在跑的任务先 `SIGTERM`，3 秒内没退的补 `SIGKILL`。
+日志留在 `~/.pi/agent/async-jobs/`（7 天后自动清理）。
+
+若确实要让任务在 pi 退出后继续跑（长构建、下载），关掉这个行为：
+
+```json
+{ "jobs": { "notify": true, "killOnExit": false } }
+```
 
 人工操作：
 
@@ -97,7 +106,7 @@ Log: ~/.pi/agent/async-jobs/j1.log — read it with job_output({ id: "j1" }).
     "perTool": { "mcp__slow__query": 20 },
     "exempt": ["ask_user_question", "contact_supervisor", "subagent*", "computer_*", "browser*", "window*", "clipboard*", "recording*", "diagnostics*"]
   },
-  "jobs": { "notify": true }
+  "jobs": { "notify": true, "killOnExit": true }
 }
 ```
 
