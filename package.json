@@ -1,6 +1,6 @@
 {
   "name": "pi-async-jobs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Foreground command timeouts plus background jobs for the pi coding agent: kill slow tool calls, then run long commands with job_start and get completion, failure, and timeout notifications.",
   "type": "module",
   "license": "MIT",
