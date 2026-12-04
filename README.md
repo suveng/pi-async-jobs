@@ -50,6 +50,13 @@ watchdog 默认 60s，只警告不杀。**人机交互类工具一律放过**（
 | `job_output` | `{ id, lines?, pattern? }`，读日志尾部，可用正则过滤 |
 | `job_kill` | `{ id }`，SIGTERM 进程组，5s 后 SIGKILL |
 
+### 等待协议
+
+起完 job 后模型必须：`job_output` 确认在跑 → **回用户一句**「XX 在后台跑，约 N 分钟」→ 结束本轮，等完成消息把它唤醒。
+
+`promptGuidelines` 明令禁止：用 `bash "sleep N"` 凑时长、循环 `job_output` 轮询、等待期间一言不发。
+起完 job 一路 sleep 29s 刷时间是最常见的退化行为——用户那边 6 分钟零文字，跟挂死没法区分。
+
 ### 任务标题
 
 `title` 是给人看的标签，不是命令。扩展会强制约束：

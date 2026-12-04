@@ -521,7 +521,8 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
     promptGuidelines: [
       "Long-running commands (builds, installs, full test suites, servers, watchers) must use job_start; foreground bash is capped at 30 seconds by default.",
       'Give every job a specific title (3-6 words naming the task, e.g. "install deps", "build webpack", "pytest full suite"). Do not paste the command into the title, and do not use vague labels like "job" or "command".',
-      "After job_start, do not poll in a loop. Wait for the completion message, or call job_list/job_output when you have other work done.",
+      "After job_start, call job_output once to confirm the job is running, then tell the user in one sentence what is running in the background and roughly how long it will take, and end the turn — the completion message wakes you to continue.",
+      "Do not poll in a loop: never run bash with `sleep N` to burn time, never call job_output repeatedly to check progress, and never leave the user with no message while waiting. Report progress with a sentence, not with a sleep.",
     ],
     parameters: Type.Object({
       command: Type.String({ description: "Shell command to run" }),
@@ -557,6 +558,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
               timeout && timeout > 0 ? `Killed automatically after ${timeout}s.` : "",
               "",
               "It keeps running in the background. You will get a message here when it finishes, fails, or times out — do not poll it in a loop.",
+              "Tell the user what is running and roughly how long it will take, then end the turn; the completion message wakes you.",
             ]
               .filter(Boolean)
               .join("\n"),
