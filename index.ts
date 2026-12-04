@@ -43,7 +43,13 @@ type Config = {
   /** Foreground cap per built-in tool, in seconds. 0 disables the cap. */
   timeouts: Record<string, number>;
   /** Watchdog for tools this extension cannot wrap. */
-  watchdog: { default: number; hardAbort: boolean; perTool: Record<string, number> };
+  watchdog: {
+    default: number;
+    hardAbort: boolean;
+    perTool: Record<string, number>;
+    /** Tool name patterns that wait on a human and must never be nagged or aborted. */
+    exempt: string[];
+  };
   jobs: { notify: boolean };
 };
 
@@ -51,7 +57,24 @@ const DEFAULT_CONFIG: Config = {
   // 30s for shells is the point of the extension. write/edit default to 0:
   // aborting them mid-write risks a half-written file.
   timeouts: { bash: 30, powershell: 30, read: 20, grep: 20, find: 20, ls: 10, write: 0, edit: 0 },
-  watchdog: { default: 60, hardAbort: false, perTool: {} },
+  watchdog: {
+    default: 60,
+    hardAbort: false,
+    perTool: {},
+    // Human-in-the-loop tools are slow by definition: the user is the one holding
+    // the tool call open. Warning on them is noise, and aborting them is worse.
+    exempt: [
+      "ask_user_question",
+      "contact_supervisor",
+      "subagent*",
+      "computer_*",
+      "browser*",
+      "window*",
+      "clipboard*",
+      "recording*",
+      "diagnostics*",
+    ],
+  },
   jobs: { notify: true },
 };
 
@@ -79,6 +102,7 @@ function loadConfig(): Config {
       ...DEFAULT_CONFIG.watchdog,
       ...(raw?.watchdog ?? {}),
       perTool: { ...(raw?.watchdog?.perTool ?? {}) },
+      exempt: Array.isArray(raw?.watchdog?.exempt) ? raw.watchdog.exempt : DEFAULT_CONFIG.watchdog.exempt,
     },
     jobs: { ...DEFAULT_CONFIG.jobs, ...(raw?.jobs ?? {}) },
   };
@@ -143,6 +167,18 @@ function fmtDuration(ms: number): string {
 }
 
 const TITLE_MAX = 48;
+
+/** Glob match for tool names: `ask_user_question`, `subagent*`, `mcp__*`. */
+function matchesAny(name: string, patterns: string[]): boolean {
+  return patterns.some((pattern) => {
+    if (!pattern.includes("*")) return pattern === name;
+    const body = pattern
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+      .join(".*");
+    return new RegExp(`^${body}$`).test(name);
+  });
+}
 
 /** Cut on a word boundary so labels never end mid-word. */
 function cutWord(text: string, max: number): string {
@@ -680,13 +716,19 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
   pi.on("tool_call", (event, ctx) => {
     const name = event.toolName;
     if (wrapped.has(name) || name.startsWith("job_")) return;
+    // An explicit perTool entry overrides the exempt list; otherwise interactive
+    // tools (waiting for the user) are skipped entirely.
+    if (cfg.watchdog.perTool[name] === undefined && matchesAny(name, cfg.watchdog.exempt)) return;
     const limit = cfg.watchdog.perTool[name] ?? cfg.watchdog.default;
     if (!limit || limit <= 0) return;
     const callId = event.toolCallId;
     clearWatchdog(callId);
     const timer = setTimeout(() => {
       watchdogs.delete(callId);
-      const msg = `${name} has been running for ${limit}s (tool call ${callId}). If it does not return soon, prefer job_start for work like this.`;
+      const advice = name.startsWith("mcp__")
+        ? "Job tools cannot run MCP calls, so narrow the request or check the server."
+        : "If it does not return soon, prefer job_start for work like this.";
+      const msg = `${name} has been running for ${limit}s (tool call ${callId}). ${advice}`;
       try {
         ctx?.ui?.notify?.(`⚠ ${name} 超过 ${limit}s 仍在运行`, "warning");
       } catch {

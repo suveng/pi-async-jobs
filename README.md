@@ -37,7 +37,9 @@ pi install npm:pi-async-jobs
 - 给模型一条 steer 消息，提示这次调用已经太久、以后这类活该走 `job_start`；
 - `watchdog.hardAbort: true` 时直接 `ctx.abort()` 中断当前回合。
 
-watchdog 默认 60s，只警告不杀。
+watchdog 默认 60s，只警告不杀。**人机交互类工具一律放过**（`ask_user_question`、`contact_supervisor`、
+`subagent*`、`computer_*`、`browser*` 等，见 `watchdog.exempt`）：它们的耗时是用户在思考，
+催模型没用。
 
 ## 后台任务
 
@@ -89,10 +91,19 @@ Log: ~/.pi/agent/async-jobs/j1.log — read it with job_output({ id: "j1" }).
 ```json
 {
   "timeouts": { "bash": 30, "read": 20, "grep": 20, "find": 20, "ls": 10, "write": 0, "edit": 0 },
-  "watchdog": { "default": 60, "hardAbort": false, "perTool": { "mcp__slow__query": 20 } },
+  "watchdog": {
+    "default": 60,
+    "hardAbort": false,
+    "perTool": { "mcp__slow__query": 20 },
+    "exempt": ["ask_user_question", "contact_supervisor", "subagent*", "computer_*", "browser*", "window*", "clipboard*", "recording*", "diagnostics*"]
+  },
   "jobs": { "notify": true }
 }
 ```
+
+`watchdog.exempt` 是默认放过的交互式工具（通配符）：这类工具的耗时是人造成的，
+催模型也没用，硬 abort 更糟糕。要监控某个被豁免的工具，在 `perTool` 里显式写一个值即可
+（`perTool` 优先于 `exempt`）；写 `0` 则彻底关掉该工具的监控。
 
 环境变量（临时覆盖，优先级最高）：
 
