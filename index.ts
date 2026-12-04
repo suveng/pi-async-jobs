@@ -142,6 +142,47 @@ function fmtDuration(ms: number): string {
   return `${m}m${Math.round(s - m * 60)}s`;
 }
 
+const TITLE_MAX = 48;
+
+/** Cut on a word boundary so labels never end mid-word. */
+function cutWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const slice = text.slice(0, max);
+  const space = slice.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? slice.slice(0, space) : slice).trimEnd()}…`;
+}
+
+/** Short label derived from a command: skip `cd`/env prefixes, first 3 words, no paths. */
+function deriveTitle(command: string): string {
+  let rest = command.trim();
+  for (let i = 0; i < 6; i++) {
+    const next = rest
+      .replace(/^(?:cd|pushd)\s+\S+\s*(?:&&\s*)?/, "")
+      .replace(/^(?:env|sudo|nohup|time|command)\s+/, "")
+      .replace(/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/, "");
+    if (next === rest) break;
+    rest = next;
+  }
+  const first = rest.split(/&&|\|\||[;|\n]/)[0].trim();
+  const tokens = first
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((token) => token.split("/").filter(Boolean).pop() ?? token);
+  return tokens.join(" ") || "shell command";
+}
+
+/**
+ * Job titles are labels, not commands: single line, short, and never a copy of the
+ * command itself (that is what the notification's `$ ...` line is for).
+ */
+function jobTitle(raw: string | undefined, command: string): string {
+  const cmd = truncate(command, 400);
+  let title = truncate(raw ?? "", TITLE_MAX).replace(/^[$>#]\s*/, "");
+  if (!title || cmd.startsWith(title) || title.startsWith(cmd.slice(0, 24))) title = deriveTitle(cmd);
+  return cutWord(title, TITLE_MAX);
+}
+
 function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (!pid) return;
@@ -260,7 +301,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
     const elapsed = fmtDuration(job.endedAt - job.startedAt);
     const icon =
       job.status === "done" ? "✅ finished" : job.status === "timeout" ? "⏱ timed out" : job.status === "killed" ? "⛔ killed" : "❌ failed";
-    const head = `[async-job] ${job.id} ${icon} in ${elapsed}${exitCode !== undefined ? ` · exit ${exitCode}` : ""}`;
+    const head = `[async-job] ${job.id} “${job.title}” ${icon} in ${elapsed}${exitCode !== undefined ? ` · exit ${exitCode}` : ""}`;
     const lines = [`${head}`, `$ ${truncate(job.command, 200)}`];
 
     if (job.status !== "done") {
@@ -291,7 +332,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
       id,
       command,
       cwd,
-      title: opts.title,
+      title: jobTitle(opts.title, command),
       startedAt: Date.now(),
       status: "running",
       pid: child.pid,
@@ -370,7 +411,7 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
             : job.signal
               ? `sig ${job.signal}`
               : "-";
-      return `${job.id.padEnd(4)} ${job.status.padEnd(8)} ${elapsed.padStart(7)}  ${exit.padEnd(12)} ${truncate(job.title ? `${job.title}: ${job.command}` : job.command, 80)}`;
+      return `${job.id.padEnd(4)} ${job.status.padEnd(8)} ${elapsed.padStart(7)}  ${exit.padEnd(12)} ${job.title}${job.title === job.command ? "" : ` · ${truncate(job.command, 60)}`}`;
     });
     return [rows.join("\n"), "", `Logs: ${JOBS_DIR}`].join("\n");
   }
@@ -385,11 +426,17 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
     promptSnippet: "Run a long command in the background and get a job id immediately",
     promptGuidelines: [
       "Long-running commands (builds, installs, full test suites, servers, watchers) must use job_start; foreground bash is capped at 30 seconds by default.",
+      'Give every job a specific title (3-6 words naming the task, e.g. "install deps", "build webpack", "pytest full suite"). Do not paste the command into the title, and do not use vague labels like "job" or "command".',
       "After job_start, do not poll in a loop. Wait for the completion message, or call job_list/job_output when you have other work done.",
     ],
     parameters: Type.Object({
       command: Type.String({ description: "Shell command to run" }),
-      title: Type.Optional(Type.String({ description: "Short label for job_list" })),
+      title: Type.Optional(
+        Type.String({
+          description:
+            'Short human-readable label, 3-6 words, in the user\'s language: e.g. "install deps", "build webpack", "pytest full suite". Never restate the command and never pass a bare command string; if omitted, a label is derived from the command.',
+        }),
+      ),
       cwd: Type.Optional(Type.String({ description: "Working directory (defaults to the session cwd)" })),
       timeout: Type.Optional(Type.Number({ description: "Kill the job after this many seconds (0 or omitted = no limit)" })),
     }),
@@ -409,7 +456,8 @@ export default function piAsyncJobs(pi: ExtensionAPI) {
           {
             type: "text",
             text: [
-              `Started ${job.id}${job.pid ? ` (pid ${job.pid})` : ""} in ${job.cwd}`,
+              `Started ${job.id} “${job.title}”${job.pid ? ` (pid ${job.pid})` : ""} in ${job.cwd}`,
+              `Title shows up in job_list and in the completion message; pass a better one with title: "..." if this label is wrong.`,
               `$ ${truncate(command, 200)}`,
               `Log: ${job.logPath}`,
               timeout && timeout > 0 ? `Killed automatically after ${timeout}s.` : "",

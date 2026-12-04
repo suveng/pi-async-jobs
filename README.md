@@ -44,9 +44,21 @@ watchdog 默认 60s，只警告不杀。
 | 工具 | 作用 |
 | --- | --- |
 | `job_start` | `{ command, title?, cwd?, timeout? }`，立即返回 job id 和日志路径 |
-| `job_list` | `{ include_finished? }`，状态 / 耗时 / 退出码 / 命令 |
+| `job_list` | `{ include_finished? }`，状态 / 耗时 / 退出码 / 标题 |
 | `job_output` | `{ id, lines?, pattern? }`，读日志尾部，可用正则过滤 |
 | `job_kill` | `{ id }`，SIGTERM 进程组，5s 后 SIGKILL |
+
+### 任务标题
+
+`title` 是给人看的标签，不是命令。扩展会强制约束：
+
+- 单行、≤48 字符，超长按词边界截断加省略号
+- 模型漏传、或把命令原文/命令开头塞进 `title` 时，自动改写成从命令派生的短标签
+  （跳过 `cd x &&`、`FOO=1`、`sudo` 前缀，取前 3 个词，去掉路径）
+- `promptGuidelines` 里要求模型给 3–6 个词的具体名字，禁止 "job"/"command" 这类空标签
+
+效果：通知头变成 `[async-job] j1 “install deps” ✅ finished in 42.1s`，`job_list` 第一列是标题，
+命令只在后面附带，方便扫。
 
 任务跑完、失败、超时都会推一条消息（`customType: "async-job"`）：
 
