@@ -1,0 +1,41 @@
+{
+  "name": "pi-async-jobs",
+  "version": "0.1.0",
+  "description": "Foreground command timeouts plus background jobs for the pi coding agent: kill slow tool calls, then run long commands with job_start and get completion, failure, and timeout notifications.",
+  "type": "module",
+  "license": "MIT",
+  "author": "suwenguang",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "timeout",
+    "async",
+    "jobs",
+    "background",
+    "bash"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suveng/pi-async-jobs.git"
+  },
+  "homepage": "https://github.com/suveng/pi-async-jobs#readme",
+  "bugs": {
+    "url": "https://github.com/suveng/pi-async-jobs/issues"
+  },
+  "files": [
+    "index.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  }
+}
